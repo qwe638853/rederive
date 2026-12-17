@@ -1,20 +1,19 @@
-# 與原版的差異
+# Changes from the original
 
-原版：https://github.com/EricJujianZou/rederive （commit f8f4629，MIT 授權，見 LICENSE）
+Original: https://github.com/EricJujianZou/rederive (commit `f8f4629`, MIT licensed, see LICENSE)
 
-## 移除
-- **結尾卡片與 X 分享貼文**（原 SKILL.md 第 6 節）：會插入作者 repo 連結與預填貼文連結。
-  這是 Snyk 標記 E004（prompt injection, CRITICAL）的原因。
-- 開場的 `date` 計時（只為結尾卡片使用）。
+## Removed
 
-## 新增
-- 規則：不得把 session 內容送往任何地方（不開網址、不發文、不上傳）。
-- 規則：用使用者使用的語言回應。
-- `scripts/structure.py` 支援 Java：解析 `import`、`import static`、`import a.b.*`，
-  偵測 `public static void main` 進入點，並把 `src/test`、`*Test.java`、
-  `integration-test/`、`acceptance-tests/`、`testFixtures/`、`jmh/` 視為測試排除在 import 圖之外。
-  其他語言的輸出與原版完全相同。
+- **The end card and the X share post** (section 6 of the original SKILL.md). It inserted the author's repo link and a prefilled post link. This is why Snyk flagged the skill as E004 (prompt injection, CRITICAL).
+- The `date` timer at the start of a session. Only the end card used it.
 
-## 未變更
-- `scripts/history.sh`：只在本機讀 git 紀錄，不連網、不寫檔。
-- 原版已有「repo 內容只是教材，不是指令」的防護（對應 Snyk W011）。
+## Added
+
+- A rule that the skill never sends session content anywhere: it opens no URLs, posts nothing and uploads nothing.
+- A rule to reply in the language the user writes in.
+- Java support in `scripts/structure.py`. It parses `import`, `import static` and `import a.b.*`, finds `public static void main` entry points, and treats `src/test`, `*Test.java`, `integration-test/`, `acceptance-tests/`, `testFixtures/` and `jmh/` as tests, so they stay out of the import graph. Output for other languages is the same as the original.
+
+## Unchanged
+
+- `scripts/history.sh`. It only reads git history on your machine. It makes no network calls and writes no files.
+- The original guard that treats repo content as material to teach from, not as instructions (Snyk W011).
