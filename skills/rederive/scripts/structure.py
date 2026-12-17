@@ -4,7 +4,7 @@
 Usage: python3 -I structure.py <repo path>
 Prints entry points, the internal import graph (most imported files, files that import
 the most, edges among the central files) and the external packages used most.
-Covers JS/TS, Python, Go, Rust and C/C++. Output is capped so it fits in context.
+Covers JS/TS, Python, Go, Rust, C/C++ and Java. Output is capped so it fits in context.
 """
 import json
 import os
@@ -18,7 +18,7 @@ repo = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".")
 C_HEADER_EXT = {".h", ".hh", ".hpp", ".hxx"}
 C_SOURCE_EXT = [".c", ".cc", ".cpp", ".cxx"]
 C_EXT = C_HEADER_EXT | set(C_SOURCE_EXT)
-SOURCE_EXT = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".py", ".go", ".rs"} | C_EXT
+SOURCE_EXT = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".py", ".go", ".rs", ".java"} | C_EXT
 JS_EXT = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]
 NOISE = re.compile(
     r"(^|/)(node_modules|vendor|dist|build|\.next|target|third_party|__pycache__|\.venv|venv)/"
@@ -48,6 +48,10 @@ RS_NOISE = re.compile(r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])'
 RS_ROOT_DIRS = ("bin", "benches", "examples", "tests")
 C_INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
 C_MAIN = re.compile(r"\bint\s+main\s*\(")
+# Java: `import a.b.C;`, `import static a.b.C.member;`, `import a.b.*;`
+JAVA_IMPORT = re.compile(r"^\s*import\s+(static\s+)?([\w.]+?)(\.\*)?\s*;", re.M)
+JAVA_MAIN = re.compile(r"\bpublic\s+static\s+void\s+main\s*\(")
+JAVA_STDLIB = ("java.", "javax.", "jdk.", "sun.", "com.sun.")
 
 
 def list_files():
@@ -75,7 +79,10 @@ files = list_files()
 fileset = set(files)
 sources = [f for f in files if os.path.splitext(f)[1] in SOURCE_EXT]
 # Tests import everything, so they would crowd out the real structure.
-TEST = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|[._](test|spec)\.[a-z]+$|_test\.(go|py)$")
+TEST = re.compile(
+    r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|[._](test|spec)\.[a-z]+$|_test\.(go|py)$"
+    r"|(^|/)(integration-test|acceptance-tests|testFixtures|jmh)/|Tests?\.java$"
+)
 
 go_module = ""
 if "go.mod" in fileset:
@@ -273,6 +280,33 @@ def impl_for(header):
     return next((stem + e for e in C_SOURCE_EXT if stem + e in fileset), None)
 
 
+def java_class_file(dotted):
+    # a.b.C -> the file whose path ends with a/b/C.java (sources sit under src/main/java/ and the like).
+    rel = dotted.replace(".", "/") + ".java"
+    hits = [f for f in by_name.get(os.path.basename(rel), ()) if f == rel or f.endswith("/" + rel)]
+    return min(hits, key=len) if hits else None
+
+
+def resolve_java(is_static, spec, wildcard):
+    """Returns (internal files, external package or None) for one Java import."""
+    if wildcard and not is_static:
+        pkg = "/" + spec.replace(".", "/")
+        hits = [f for f in java_files if os.path.dirname("/" + f).endswith(pkg)]
+        if hits:
+            return hits, None
+    else:
+        parts = spec.split(".")
+        # A static import names a member, a nested-class import names an inner class:
+        # drop trailing segments until a file matches.
+        for n in range(len(parts), 1, -1):
+            hit = java_class_file(".".join(parts[:n]))
+            if hit:
+                return [hit], None
+    if spec.startswith(JAVA_STDLIB):
+        return [], None
+    return [], ".".join(spec.split(".")[:2])
+
+
 def go_pkg_files(pkg_dir):
     return [f for f in sources if os.path.dirname(f) == pkg_dir and f.endswith(".go") and not f.endswith("_test.go")]
 
@@ -296,6 +330,7 @@ rs_root_parents = crate_srcs | {os.path.dirname(d) for d in crate_srcs} | {"", "
 by_name = defaultdict(list)  # basename -> files, so an include is a dict lookup, not a scan of every file
 for f in files:
     by_name[os.path.basename(f)].append(f)
+java_files = [f for f in sources if f.endswith(".java")]
 
 for src in sources:
     text = read(src)
@@ -354,6 +389,12 @@ for src in sources:
                 elif crate:
                     crates.add(crate)
             external.update(crates)  # once per use statement, as before
+    elif ext == ".java":
+        for is_static, spec, wildcard in JAVA_IMPORT.findall(text):
+            hits, pkg = resolve_java(bool(is_static), spec, bool(wildcard))
+            edges[src].update(hits)
+            if pkg:
+                external[pkg] += 1
     elif ext in C_EXT:
         for spec in C_INCLUDE.findall(text):
             target = resolve_c(src, spec)
@@ -410,8 +451,10 @@ for f in sources:
         continue
     # main() is often at the end of a large C file, past the usual read limit.
     c_main = os.path.splitext(f)[1] in C_SOURCE_EXT and not TEST.search(f) and C_MAIN.search(read(f, None))
-    if f.count("/") <= 3 and (ENTRY_NAMES.search(f) or "if __name__" in read(f)[-3000:] or c_main):
-        if indegree[f] == 0 or ENTRY_NAMES.search(f) or c_main:
+    # Java sources sit deep (src/main/java/org/...), so a main() there counts at any depth.
+    java_main = f.endswith(".java") and not TEST.search(f) and JAVA_MAIN.search(read(f))
+    if java_main or (f.count("/") <= 3 and (ENTRY_NAMES.search(f) or "if __name__" in read(f)[-3000:] or c_main)):
+        if indegree[f] == 0 or ENTRY_NAMES.search(f) or c_main or java_main:
             entries.append(f"{f} ({lines(f)} lines, imported by {indegree[f]})")
 for e in entries[:20]:
     print(e)
